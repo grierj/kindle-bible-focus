@@ -4,6 +4,7 @@
 #include <string.h>
 
 #ifdef KINDLE_BUILD
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -57,7 +58,10 @@ InputEvent kindle_input_wait(int timeout_ms) {
             out.type = EV_IDLE_SLEEP;
             return out;
         }
-        if (rc < 0) continue;
+        if (rc < 0) {
+            if (errno == EINTR) return out;
+            continue;
+        }
 
         if (power_idx >= 0 && (pfds[power_idx].revents & POLLIN)) {
             struct input_event ev;
