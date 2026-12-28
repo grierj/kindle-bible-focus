@@ -130,7 +130,8 @@ int main(int argc, char **argv) {
     if (user_requested_exit) {
         /* Restore Kindle UI cleanly whether launched from BibleFocus.sh or SSH */
         system("lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null || true");
-        system("initctl start framework 2>/dev/null || true");
+        system("killall -CONT awesome 2>/dev/null || true");
+        system("cd / && (initctl start lab126_gui 2>/dev/null || initctl start framework 2>/dev/null || true)");
     }
 #else
     (void)user_requested_exit;
