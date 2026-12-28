@@ -15,7 +15,8 @@ lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null || true
 trap "" TERM
 killall -TERM luajit 2>/dev/null || true
 initctl stop lab126_gui 2>/dev/null || initctl stop framework 2>/dev/null || true
-sleep 2
+killall -STOP awesome 2>/dev/null || true
+sleep 1
 trap - TERM
 
 # Run standalone Bible Focus app (copy to /tmp since /mnt/us is vfat/noexec)

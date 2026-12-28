@@ -99,6 +99,10 @@ int main(int argc, char **argv) {
     } else {
         signal(SIGINT, on_sig);
         signal(SIGTERM, on_sig);
+#ifdef KINDLE_BUILD
+        /* Pause Amazon's awesome WM so its status bar clock never repaints over /dev/fb0 */
+        system("killall -STOP awesome 2>/dev/null || true");
+#endif
         if (kindle_input_init() != 0) {
             fprintf(stderr, "Failed to init Kindle input\n");
             ui_free(&app);
