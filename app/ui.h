@@ -51,6 +51,11 @@ typedef struct {
     int read_chapter;
     int read_ch_start, read_v_start, read_ch_end, read_v_end;
     int read_is_excerpt;      /* 1 when showing a partial-chapter lectionary reading */
+    int trans_dropdown_open;  /* 1 when translation picker dropdown is visible */
+    int expanded_from_lect;   /* 1 when expanded from lectionary so user can return */
+    ReaderKind prev_read_kind;
+    int prev_read_lect_idx;
+    int prev_read_page;
     char read_title[128];
     char read_progress_key[64];
     int page_idx;

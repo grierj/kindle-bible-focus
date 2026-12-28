@@ -34,9 +34,13 @@ typedef enum {
     ACT_GO_HOME,
     ACT_PAGE_PREV,
     ACT_PAGE_NEXT,
-    ACT_CYCLE_TRANSLATION,
+    ACT_TOGGLE_TRANS_MENU,
+    ACT_PICK_TRANSLATION,
+    ACT_CLOSE_TRANS_MENU,
     ACT_OPEN_NOTES,
     ACT_EXPAND_CHAPTER,
+    ACT_EXPAND_TO,
+    ACT_BACK_TO_LECT,
     ACT_CHAPTER_PREV,
     ACT_CHAPTER_NEXT,
     ACT_MARK_CURRENT_DONE,
@@ -111,6 +115,7 @@ typedef struct {
     int book_id;
     int chapter;
     int verse;      /* >0 on first line of a verse */
+    int can_expand; /* 1 on passage heading lines to render inline [Expand] button */
     char vnum[10];  /* rendered as crisp bold superscript/prefix on first line */
     char *text;
 } DocLine;
@@ -310,6 +315,19 @@ static void doc_draw_page(const LayoutDoc *d, int page_idx, int x0, int y0, int 
             font_draw_centered(ln->font, ln->px, x0, x0 + max_w, baseline, COL_BLACK, ln->text ? ln->text : "");
         } else if (ln->type == LTYPE_SUBTITLE) {
             font_draw_centered(ln->font, ln->px, x0, x0 + max_w, baseline, COL_GRAY, ln->text ? ln->text : "");
+        } else if (ln->can_expand && ln->book_id > 0 && ln->chapter > 0) {
+            int btn_w = 148;
+            int btn_h = 46;
+            int bx = x0 + max_w - btn_w;
+            int by = y + (ln->line_h - btn_h) / 2 - 4;
+            if (ln->text) {
+                font_draw_ellipsize(ln->font, ln->px, x0 + ln->indent, baseline, max_w - btn_w - 18, COL_BLACK, ln->text);
+            }
+            fb_draw_rounded_rect(bx, by, btn_w, btn_h, 8, COL_FAINT, COL_BLACK);
+            font_draw_centered(FONT_SANS_BOLD, 23, bx + 4, bx + btn_w - 4, by + btn_h / 2 + 8, COL_BLACK, "Expand");
+            /* Pack (book_id, chapter) into p1, verse into p2 */
+            zone_add(bx - 8, by - 8, btn_w + 16, btn_h + 16, ACT_EXPAND_TO,
+                     (ln->book_id << 16) | (ln->chapter & 0xFFFF), ln->verse);
         } else {
             int tx = x0 + ln->indent;
             if (ln->vnum[0]) {
@@ -333,12 +351,19 @@ static void doc_draw_page(const LayoutDoc *d, int page_idx, int x0, int y0, int 
 #define READER_TOP_Y 126
 #define READER_BOTTOM_Y 1338
 
-static void add_verses_to_doc(LayoutDoc *d, const char *heading, const VerseList *vl, int body_px) {
+static void add_verses_to_doc(LayoutDoc *d, const char *heading, const VerseList *vl, int body_px, int show_expand) {
     if (heading && *heading) {
-        doc_add_wrapped(d, LTYPE_HEADING, FONT_SERIF_BOLD, body_px + 6, (body_px + 6) * 140 / 100,
-                        READER_CONTENT_W, 0,
-                        vl->count > 0 ? vl->rows[0].book_id : 0,
-                        vl->count > 0 ? vl->rows[0].chapter : 0, 0, "", heading);
+        int b = vl->count > 0 ? vl->rows[0].book_id : 0;
+        int c = vl->count > 0 ? vl->rows[0].chapter : 0;
+        int v = vl->count > 0 ? vl->rows[0].verse : 1;
+        if (show_expand && b > 0 && c > 0) {
+            doc_push_line(d, LTYPE_HEADING, FONT_SERIF_BOLD, body_px + 6, (body_px + 6) * 145 / 100,
+                          0, b, c, v, "", heading, (int)strlen(heading));
+            d->lines[d->count - 1].can_expand = 1;
+        } else {
+            doc_add_wrapped(d, LTYPE_HEADING, FONT_SERIF_BOLD, body_px + 6, (body_px + 6) * 140 / 100,
+                            READER_CONTENT_W, 0, b, c, 0, "", heading);
+        }
         doc_push_line(d, LTYPE_GAP, FONT_SERIF_REG, body_px, 14, 0, 0, 0, 0, "", "", 0);
     }
     int line_h = body_px * 145 / 100;
@@ -371,7 +396,7 @@ static void rebuild_reader_doc(AppState *app, int preserve_anchor) {
 
     doc_free(&g_doc);
     int px = app->settings.font_size;
-    int body_top = app->read_is_excerpt ? (READER_TOP_Y + 62) : READER_TOP_Y;
+    int body_top = READER_TOP_Y;
     int page_h = READER_BOTTOM_Y - body_top;
 
     if (app->read_kind == READ_SERMON) {
@@ -392,7 +417,7 @@ static void rebuild_reader_doc(AppState *app, int preserve_anchor) {
         VerseList vl;
         db_get_passage(app->settings.translation, app->read_book_id,
                        app->read_ch_start, app->read_v_start, app->read_ch_end, app->read_v_end, &vl);
-        add_verses_to_doc(&g_doc, app->read_title, &vl, px);
+        add_verses_to_doc(&g_doc, app->read_title, &vl, px, 1);
         db_free_verses(&vl);
     } else if (app->read_kind == READ_LECTIONARY_ALL) {
         for (int i = 0; i < app->lect.count; i++) {
@@ -400,7 +425,7 @@ static void rebuild_reader_doc(AppState *app, int preserve_anchor) {
             VerseList vl;
             db_get_passage(app->settings.translation, r->book_id, r->ch_start, r->v_start, r->ch_end, r->v_end, &vl);
             if (i > 0) doc_push_line(&g_doc, LTYPE_RULE, FONT_SERIF_REG, px, 36, 0, r->book_id, r->ch_start, 0, "", "", 0);
-            add_verses_to_doc(&g_doc, r->citation, &vl, px);
+            add_verses_to_doc(&g_doc, r->citation, &vl, px, 1);
             db_free_verses(&vl);
         }
     } else if (app->read_kind == READ_PLAN_DAY) {
@@ -412,7 +437,7 @@ static void rebuild_reader_doc(AppState *app, int preserve_anchor) {
             VerseList vl;
             db_get_chapter(app->settings.translation, app->plan.book_ids[i], app->plan.chapters[i], &vl);
             if (i > 0) doc_push_line(&g_doc, LTYPE_RULE, FONT_SERIF_REG, px, 36, 0, bi.id, app->plan.chapters[i], 0, "", "", 0);
-            add_verses_to_doc(&g_doc, hdr, &vl, px);
+            add_verses_to_doc(&g_doc, hdr, &vl, px, 0);
             db_free_verses(&vl);
         }
     } else { /* READ_CHAPTER or READ_PSALM */
@@ -422,7 +447,7 @@ static void rebuild_reader_doc(AppState *app, int preserve_anchor) {
         snprintf(hdr, sizeof(hdr), "%s %d", bi.name, app->read_chapter);
         VerseList vl;
         db_get_chapter(app->settings.translation, app->read_book_id, app->read_chapter, &vl);
-        add_verses_to_doc(&g_doc, hdr, &vl, px);
+        add_verses_to_doc(&g_doc, hdr, &vl, px, 0);
         db_free_verses(&vl);
     }
 
@@ -563,6 +588,8 @@ void ui_open_lectionary_reading(AppState *app, int idx) {
     app->read_ch_end   = r->ch_end;
     app->read_v_end    = r->v_end;
     app->read_is_excerpt = (r->v_start > 0 || r->v_end > 0) ? 1 : 0;
+    app->expanded_from_lect = 0;
+    app->trans_dropdown_open = 0;
     snprintf(app->read_title, sizeof(app->read_title), "%s", r->citation);
     snprintf(app->read_progress_key, sizeof(app->read_progress_key), "lect:%s:%d", app->lit.iso_date, idx);
     app->anchor_book = r->book_id;
@@ -585,6 +612,8 @@ void ui_open_chapter(AppState *app, int book_id, int chapter) {
     app->read_ch_end = chapter;
     app->read_v_end = 0;
     app->read_is_excerpt = 0;
+    app->expanded_from_lect = 0;
+    app->trans_dropdown_open = 0;
     snprintf(app->read_title, sizeof(app->read_title), "%s %d", bi.name, chapter);
     app->read_progress_key[0] = '\0';
     app->anchor_book = book_id;
@@ -605,7 +634,10 @@ void ui_open_sermon(AppState *app) {
 }
 
 void ui_open_commentary(AppState *app, int book_id, int chapter, CommentaryTab tab) {
-    app->return_screen = app->screen;
+    if (app->screen != SCREEN_COMMENTARY) {
+        app->return_screen = app->screen;
+    }
+    app->trans_dropdown_open = 0;
     app->screen = SCREEN_COMMENTARY;
     app->comm_book_id = book_id;
     app->comm_chapter = chapter;
@@ -784,37 +816,31 @@ static void render_reader(AppState *app) {
     fb_fill_rect(0, 0, SCREEN_W, 96, COL_FAINT);
     fb_hline(0, 96, SCREEN_W, 2, COL_BLACK);
 
-    draw_button(20, 18, 136, 60, "‹ Home", 0, ACT_GO_HOME, 0, 0);
-    font_draw_ellipsize(FONT_SERIF_BOLD, 30, 174, 58, 520, COL_BLACK, app->read_title);
+    if (app->expanded_from_lect) {
+        draw_button(20, 18, 184, 60, "‹ Lectionary", 0, ACT_BACK_TO_LECT, 0, 0);
+        font_draw_ellipsize(FONT_SERIF_BOLD, 30, 220, 58, 490, COL_BLACK, app->read_title);
+    } else {
+        draw_button(20, 18, 136, 60, "‹ Home", 0, ACT_GO_HOME, 0, 0);
+        font_draw_ellipsize(FONT_SERIF_BOLD, 30, 174, 58, 520, COL_BLACK, app->read_title);
+    }
 
     if (app->read_kind != READ_SERMON) {
         char tbtn[24];
-        snprintf(tbtn, sizeof(tbtn), "%s ›", app->settings.translation);
-        draw_button(SCREEN_W - 322, 18, 132, 60, tbtn, 0, ACT_CYCLE_TRANSLATION, 0, 0);
+        snprintf(tbtn, sizeof(tbtn), "%s v", app->settings.translation);
+        draw_button(SCREEN_W - 322, 18, 132, 60, tbtn, app->trans_dropdown_open, ACT_TOGGLE_TRANS_MENU, 0, 0);
         draw_button(SCREEN_W - 176, 18, 156, 60, "Notes", 1, ACT_OPEN_NOTES, 0, 0);
     } else {
         draw_button(SCREEN_W - 196, 18, 176, 60, "Another", 0, ACT_ANOTHER_SERMON, 0, 0);
     }
 
     int body_top = READER_TOP_Y;
-    /* Lectionary Excerpt Context Expansion Bar */
-    if (app->read_is_excerpt && app->read_book_id > 0) {
-        BookInfo bi;
-        db_get_book(app->read_book_id, &bi);
-        char exp_lbl[96];
-        snprintf(exp_lbl, sizeof(exp_lbl), "Expand Full Chapter: %s %d  (Read in Context)", bi.name, app->read_chapter);
-        fb_draw_rounded_rect(READER_MARGIN_X, 112, READER_CONTENT_W, 50, 8, COL_FAINT, COL_GRAY);
-        font_draw_centered(FONT_SANS_BOLD, 23, READER_MARGIN_X + 10, SCREEN_W - READER_MARGIN_X - 10, 145, COL_BLACK, exp_lbl);
-        zone_add(READER_MARGIN_X, 112, READER_CONTENT_W, 50, ACT_EXPAND_CHAPTER, 0, 0);
-        body_top = READER_TOP_Y + 62;
-    }
 
-    /* Draw current page of document */
-    doc_draw_page(&g_doc, app->page_idx, READER_MARGIN_X, body_top, READER_CONTENT_W);
-
-    /* Invisible tap zones for page turning (left 35% = prev, right 65% = next) */
+    /* Register background page-turn tap zones BEFORE doc_draw_page so inline [Expand] buttons win! */
     zone_add(0, body_top, SCREEN_W * 35 / 100, READER_BOTTOM_Y - body_top, ACT_PAGE_PREV, 0, 0);
     zone_add(SCREEN_W * 35 / 100, body_top, SCREEN_W * 65 / 100, READER_BOTTOM_Y - body_top, ACT_PAGE_NEXT, 0, 0);
+
+    /* Draw current page of document (and register any inline [Expand] buttons on top) */
+    doc_draw_page(&g_doc, app->page_idx, READER_MARGIN_X, body_top, READER_CONTENT_W);
 
     /* Footer bar */
     fb_hline(0, 1348, SCREEN_W, 2, COL_LIGHT);
@@ -833,6 +859,37 @@ static void render_reader(AppState *app) {
             draw_button(SCREEN_W - 360, 1364, 170, 64, done ? "✓ Done" : "Mark Done", done, ACT_MARK_CURRENT_DONE, 0, 0);
         }
         draw_button(SCREEN_W - 179, 1364, 155, 64, "Next ›", 0, ACT_PAGE_NEXT, 0, 0);
+    }
+
+    /* Translation Picker Dropdown Overlay (drawn last so its hit zones win over everything!) */
+    if (app->trans_dropdown_open && app->translation_count > 0) {
+        /* Tap anywhere outside dropdown closes it cleanly */
+        zone_add(0, 96, SCREEN_W, SCREEN_H - 96, ACT_CLOSE_TRANS_MENU, 0, 0);
+
+        int row_h = 74;
+        int menu_w = 560;
+        int menu_h = app->translation_count * row_h + 24;
+        int mx = SCREEN_W - menu_w - 24;
+        int my = 90;
+
+        /* Crisp shadow + framed white dropdown panel */
+        fb_fill_rect(mx + 8, my + 8, menu_w, menu_h, COL_GRAY);
+        fb_draw_rounded_rect(mx, my, menu_w, menu_h, 12, COL_WHITE, COL_BLACK);
+
+        for (int i = 0; i < app->translation_count; i++) {
+            int ry = my + 12 + i * row_h;
+            int sel = (strcmp(app->settings.translation, app->translations[i].code) == 0);
+            if (sel) {
+                fb_draw_rounded_rect(mx + 12, ry + 4, menu_w - 24, row_h - 8, 8, COL_BLACK, COL_BLACK);
+            } else if (i > 0) {
+                fb_hline(mx + 20, ry, menu_w - 40, 1, COL_LIGHT);
+            }
+            font_draw(FONT_SANS_BOLD, 27, mx + 28, ry + 46, sel ? COL_WHITE : COL_BLACK,
+                      app->translations[i].code, mx + 140);
+            font_draw_ellipsize(FONT_SERIF_REG, 26, mx + 130, ry + 46, menu_w - 154,
+                                sel ? COL_WHITE : COL_DARK, app->translations[i].name);
+            zone_add(mx + 8, ry, menu_w - 16, row_h, ACT_PICK_TRANSLATION, i, 0);
+        }
     }
 }
 
@@ -1227,6 +1284,8 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             app->screen = SCREEN_READER;
             app->read_kind = READ_LECTIONARY_ALL;
             app->read_is_excerpt = 0;
+            app->expanded_from_lect = 0;
+            app->trans_dropdown_open = 0;
             app->read_book_id = app->lect.count > 0 ? app->lect.readings[0].book_id : 1;
             app->read_chapter = app->lect.count > 0 ? app->lect.readings[0].ch_start : 1;
             snprintf(app->read_title, sizeof(app->read_title), "Lectionary · %s", app->lit.iso_date);
@@ -1314,35 +1373,89 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             }
             break;
 
-        case ACT_CYCLE_TRANSLATION: {
-            if (app->translation_count > 1) {
-                int cur = 0;
-                for (int i = 0; i < app->translation_count; i++) {
-                    if (strcmp(app->translations[i].code, app->settings.translation) == 0) { cur = i; break; }
-                }
-                int next = (cur + 1) % app->translation_count;
-                snprintf(app->settings.translation, sizeof(app->settings.translation), "%s", app->translations[next].code);
+        case ACT_TOGGLE_TRANS_MENU:
+            app->trans_dropdown_open = !app->trans_dropdown_open;
+            ui_render(app, REFRESH_PARTIAL);
+            break;
+
+        case ACT_CLOSE_TRANS_MENU:
+            app->trans_dropdown_open = 0;
+            ui_render(app, REFRESH_PARTIAL);
+            break;
+
+        case ACT_PICK_TRANSLATION:
+            app->trans_dropdown_open = 0;
+            if (z->p1 >= 0 && z->p1 < app->translation_count) {
+                snprintf(app->settings.translation, sizeof(app->settings.translation), "%s", app->translations[z->p1].code);
                 db_save_setting_str("translation", app->settings.translation);
                 rebuild_reader_doc(app, 1);
                 ui_render(app, REFRESH_PARTIAL);
             }
             break;
-        }
 
         case ACT_EXPAND_CHAPTER:
             if (app->read_book_id > 0) {
                 int saved_v = app->anchor_verse > 0 ? app->anchor_verse : app->read_v_start;
                 int b = app->read_book_id, c = app->read_chapter;
+                ReaderKind pk = app->read_kind;
+                int pl = app->read_lect_idx;
+                int pp = app->page_idx;
                 ui_open_chapter(app, b, c);
+                app->expanded_from_lect = 1;
+                app->prev_read_kind = pk;
+                app->prev_read_lect_idx = pl;
+                app->prev_read_page = pp;
                 app->anchor_book = b; app->anchor_ch = c; app->anchor_verse = saved_v;
                 app->page_idx = doc_find_page_for_anchor(&g_doc, b, c, saved_v);
                 ui_render(app, REFRESH_FULL);
             }
             break;
 
+        case ACT_EXPAND_TO: {
+            int b = (z->p1 >> 16) & 0xFFFF;
+            int c = z->p1 & 0xFFFF;
+            int v = z->p2 > 0 ? z->p2 : 1;
+            if (b >= 1 && b <= 66 && c >= 1) {
+                ReaderKind pk = app->read_kind;
+                int pl = app->read_lect_idx;
+                int pp = app->page_idx;
+                ui_open_chapter(app, b, c);
+                app->expanded_from_lect = 1;
+                app->prev_read_kind = pk;
+                app->prev_read_lect_idx = pl;
+                app->prev_read_page = pp;
+                app->anchor_book = b; app->anchor_ch = c; app->anchor_verse = v;
+                app->page_idx = doc_find_page_for_anchor(&g_doc, b, c, v);
+                ui_render(app, REFRESH_FULL);
+            }
+            break;
+        }
+
+        case ACT_BACK_TO_LECT:
+            app->expanded_from_lect = 0;
+            app->trans_dropdown_open = 0;
+            if (app->prev_read_kind == READ_LECTIONARY_ONE) {
+                ui_open_lectionary_reading(app, app->prev_read_lect_idx);
+            } else {
+                app->screen = SCREEN_READER;
+                app->read_kind = READ_LECTIONARY_ALL;
+                app->read_is_excerpt = 0;
+                app->read_book_id = app->lect.count > 0 ? app->lect.readings[0].book_id : 1;
+                app->read_chapter = app->lect.count > 0 ? app->lect.readings[0].ch_start : 1;
+                snprintf(app->read_title, sizeof(app->read_title), "Lectionary · %s", app->lit.iso_date);
+                app->read_progress_key[0] = '\0';
+                rebuild_reader_doc(app, 0);
+            }
+            if (app->prev_read_page >= 0 && app->prev_read_page < app->page_count) {
+                app->page_idx = app->prev_read_page;
+            }
+            ui_render(app, REFRESH_FULL);
+            break;
+
         case ACT_CHAPTER_PREV: {
             BookInfo bi;
             int b = app->read_book_id, c = app->read_chapter - 1;
+            int keep_lect = app->expanded_from_lect;
             if (c < 1 && b > 1) {
                 b--;
                 db_get_book(b, &bi);
@@ -1350,6 +1463,7 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             }
             if (c >= 1) {
                 ui_open_chapter(app, b, c);
+                app->expanded_from_lect = keep_lect;
                 ui_render(app, REFRESH_PARTIAL);
             }
             break;
@@ -1359,12 +1473,14 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             BookInfo bi;
             db_get_book(app->read_book_id, &bi);
             int b = app->read_book_id, c = app->read_chapter + 1;
+            int keep_lect = app->expanded_from_lect;
             if (c > bi.chapters && b < 66) {
                 b++;
                 c = 1;
             }
             if (c <= bi.chapters || b != app->read_book_id) {
                 ui_open_chapter(app, b, c);
+                app->expanded_from_lect = keep_lect;
                 ui_render(app, REFRESH_PARTIAL);
             }
             break;
