@@ -503,9 +503,9 @@ static void rebuild_commentary_doc(AppState *app) {
             snprintf(msg, sizeof(msg),
                      "Enduring Word commentary for %s %d is not in your local cache yet.\n\n"
                      "Tap 'Refresh' above while connected to Wi-Fi to download and cache it permanently.\n\n"
-                     "Meanwhile, Adam Clarke's full commentary%s is already stored locally — tap its tab above!",
+                     "Meanwhile, Adam Clarke and Matthew Henry's full commentaries%s are already stored locally — tap their tabs above!",
                      bi.name, app->comm_chapter,
-                     app->comm_book_id == 19 ? " and Spurgeon's Treasury of David" : "");
+                     app->comm_book_id == 19 ? " (plus Spurgeon's Treasury of David)" : "");
             doc_add_prose(&g_comm_doc, msg, px, READER_CONTENT_W, bi.id, app->comm_chapter);
         }
     } else if (app->comm_tab == COMM_CLARKE) {
@@ -521,6 +521,20 @@ static void rebuild_commentary_doc(AppState *app) {
             free(txt);
         } else {
             doc_add_prose(&g_comm_doc, "No Adam Clarke notes found for this chapter.", px, READER_CONTENT_W, bi.id, app->comm_chapter);
+        }
+    } else if (app->comm_tab == COMM_MATTHEW_HENRY) {
+        snprintf(app->comm_meta, sizeof(app->comm_meta), "Matthew Henry's Complete Commentary (Public Domain · Local)");
+        char *txt = db_get_pd_commentary("mhc", app->comm_book_id, app->comm_chapter);
+        if (txt) {
+            char hdr[96];
+            snprintf(hdr, sizeof(hdr), "Matthew Henry on %s %d", bi.name, app->comm_chapter);
+            doc_add_wrapped(&g_comm_doc, LTYPE_TITLE, FONT_DISPLAY_BOLD, px + 6, (px + 6) * 130 / 100,
+                            READER_CONTENT_W, 0, bi.id, app->comm_chapter, 0, "", hdr);
+            doc_push_line(&g_comm_doc, LTYPE_RULE, FONT_SERIF_REG, px, 24, 0, bi.id, app->comm_chapter, 0, "", "", 0);
+            doc_add_prose(&g_comm_doc, txt, px, READER_CONTENT_W, bi.id, app->comm_chapter);
+            free(txt);
+        } else {
+            doc_add_prose(&g_comm_doc, "No Matthew Henry notes found for this chapter.", px, READER_CONTENT_W, bi.id, app->comm_chapter);
         }
     } else {
         snprintf(app->comm_meta, sizeof(app->comm_meta), "Spurgeon's Treasury of David (Public Domain · Local)");
@@ -913,11 +927,18 @@ static void render_commentary(AppState *app) {
 
     /* Tabs bar */
     int is_psalm = (app->comm_book_id == 19);
-    int ntabs = is_psalm ? 3 : 2;
-    int tw = (SCREEN_W - 48 - (ntabs - 1) * 14) / ntabs;
-    const char *tnames[3] = {"Enduring Word", "Adam Clarke", "Treasury of David"};
+    int ntabs = is_psalm ? 4 : 3;
+    int gap = 12;
+    int tw = (SCREEN_W - 48 - (ntabs - 1) * gap) / ntabs;
+    const char *tnames[4] = {"Enduring Word", "Adam Clarke", "Matthew Henry", "Treasury of David"};
+    int tpx = (ntabs == 4) ? 21 : 24;
     for (int i = 0; i < ntabs; i++) {
-        draw_button(24 + i * (tw + 14), 110, tw, 52, tnames[i], (int)app->comm_tab == i, ACT_COMM_TAB, i, 0);
+        int tx = 24 + i * (tw + gap);
+        int sel = ((int)app->comm_tab == i);
+        fb_draw_rounded_rect(tx, 110, tw, 52, 10, sel ? COL_BLACK : COL_WHITE, COL_BLACK);
+        font_draw_centered(FONT_SANS_BOLD, tpx, tx + 4, tx + tw - 4, 110 + 52 / 2 + tpx / 3,
+                           sel ? COL_WHITE : COL_BLACK, tnames[i]);
+        zone_add(tx, 110, tw, 52, ACT_COMM_TAB, i, 0);
     }
     font_draw_centered(FONT_SANS_REG, 21, 24, SCREEN_W - 24, 190, COL_GRAY, app->comm_meta);
     fb_hline(READER_MARGIN_X, 200, READER_CONTENT_W, 1, COL_LIGHT);

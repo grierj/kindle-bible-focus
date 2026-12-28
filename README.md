@@ -11,6 +11,7 @@ A calm, offline-first standalone daily Bible reading appliance for a jailbroken 
 - **Matched Historical Sermons:** All 3,550 public-domain C. H. Spurgeon sermons indexed by scripture reference, matched daily to your readings with repeat avoidance.
 - **Local + Incremental Commentaries:**
   - **Adam Clarke's Commentary** (full Bible, preloaded offline)
+  - **Matthew Henry's Complete Commentary** (full Bible, preloaded offline)
   - **Spurgeon's *Treasury of David*** (all 150 Psalms, preloaded offline)
   - **Enduring Word** (fetched politely on demand / daily sync over Wi-Fi, cached permanently in `state.db` with ETag + FNV-1a delta checks)
 - **Broadsheet Sleep Screen:** Displays a framed daily front page cover with today's readings and a scripture quote when put to sleep.

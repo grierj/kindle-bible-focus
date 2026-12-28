@@ -28,6 +28,7 @@ typedef enum {
 typedef enum {
     COMM_ENDURING_WORD = 0,
     COMM_CLARKE,
+    COMM_MATTHEW_HENRY,
     COMM_TDAVID
 } CommentaryTab;
 

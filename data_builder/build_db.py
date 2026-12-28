@@ -345,9 +345,12 @@ def main():
     print("Loading Spurgeon sermons...")
     load_spurgeon_sermons(conn, os.path.join(CACHE, "spurgeon-json"))
 
-    # 6. Public-domain Commentaries: Adam Clarke + Spurgeon's Treasury of David
+    # 6. Public-domain Commentaries: Adam Clarke + Matthew Henry + Spurgeon's Treasury of David
     print("Loading commentaries...")
     load_sword_commentary(conn, os.path.join(CACHE, "Clarke.zip"), "clarke", kjv_counts)
+    mhc_zip = os.path.join(CACHE, "MHC.zip")
+    if os.path.exists(mhc_zip):
+        load_sword_commentary(conn, mhc_zip, "mhc", kjv_counts)
     load_sword_commentary(conn, os.path.join(CACHE, "TDavid.zip"), "tdavid", kjv_counts)
 
     print("Optimizing SQLite database (ANALYZE + VACUUM)...")
