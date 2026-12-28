@@ -376,39 +376,97 @@ static int is_sermon_seen(int sermon_id) {
     return seen;
 }
 
-static int find_matching_sermon(int book_id, int ch_start, int v_start, int ch_end, int v_end,
-                                int skip_id, int prefer_unseen) {
+/* Collect all exact-verse matching Spurgeon sermons for a single passage into ids[] */
+static void collect_exact_sermons(int book_id, int ch_start, int v_start, int ch_end, int v_end,
+                                  int *ids, int *count, int max_ids) {
+    if (ch_end < ch_start) ch_end = ch_start;
+    int ls = ch_start * 1000 + (v_start > 0 ? v_start : 1);
+    int le = ch_end   * 1000 + (v_end   > 0 ? v_end   : 999);
+    int whole_ch = (v_start == 0 && v_end == 0);
+
     sqlite3_stmt *st = NULL;
-    /* Match sermons whose text falls within [ch_start..ch_end] and overlaps verse range */
     const char *sql =
         "SELECT sermon_id, chapter, verse_start, verse_end FROM sermon_scriptures "
         "WHERE book_id=? AND chapter BETWEEN ? AND ? ORDER BY sermon_id ASC";
-    if (sqlite3_prepare_v2(g_content, sql, -1, &st, NULL) != SQLITE_OK) return 0;
+    if (sqlite3_prepare_v2(g_content, sql, -1, &st, NULL) != SQLITE_OK) return;
     sqlite3_bind_int(st, 1, book_id);
     sqlite3_bind_int(st, 2, ch_start);
     sqlite3_bind_int(st, 3, ch_end);
 
-    int best_exact_unseen = 0, best_chap_unseen = 0, best_any = 0;
-    while (sqlite3_step(st) == SQLITE_ROW) {
+    while (sqlite3_step(st) == SQLITE_ROW && *count < max_ids) {
         int sid = sqlite3_column_int(st, 0);
         int ch  = sqlite3_column_int(st, 1);
         int vs  = sqlite3_column_int(st, 2);
         int ve  = sqlite3_column_int(st, 3);
-        if (sid == skip_id) continue;
 
-        int overlap = 1;
-        if (v_start > 0 && ch == ch_start && ve > 0 && ve < v_start) overlap = 0;
-        if (v_end > 0 && ch == ch_end && vs > v_end) overlap = 0;
+        int match = 0;
+        if (vs > 0) {
+            int ss = ch * 1000 + vs;
+            int se = ch * 1000 + (ve > 0 ? ve : vs);
+            /* Strict endpoint inclusion avoids false matches like "31:14, 25" on "31:15-17" */
+            if ((ss >= ls && ss <= le) || (se >= ls && se <= le)) {
+                match = 1;
+            }
+        } else if (whole_ch) {
+            match = 1;
+        }
+        if (!match) continue;
 
-        int seen = prefer_unseen ? is_sermon_seen(sid) : 0;
-        if (overlap && !seen && !best_exact_unseen) { best_exact_unseen = sid; break; }
-        if (!seen && !best_chap_unseen) best_chap_unseen = sid;
-        if (!best_any) best_any = sid;
+        /* Deduplicate */
+        int dup = 0;
+        for (int i = 0; i < *count; i++) {
+            if (ids[i] == sid) { dup = 1; break; }
+        }
+        if (!dup) ids[(*count)++] = sid;
     }
     sqlite3_finalize(st);
-    if (best_exact_unseen) return best_exact_unseen;
-    if (best_chap_unseen) return best_chap_unseen;
-    return best_any;
+}
+
+/* Collect same-chapter sermons as a last-resort fallback */
+static void collect_chapter_sermons(int book_id, int ch_start, int ch_end,
+                                    int *ids, int *count, int max_ids) {
+    if (ch_end < ch_start) ch_end = ch_start;
+    sqlite3_stmt *st = NULL;
+    const char *sql =
+        "SELECT DISTINCT sermon_id FROM sermon_scriptures "
+        "WHERE book_id=? AND chapter BETWEEN ? AND ? ORDER BY sermon_id ASC";
+    if (sqlite3_prepare_v2(g_content, sql, -1, &st, NULL) != SQLITE_OK) return;
+    sqlite3_bind_int(st, 1, book_id);
+    sqlite3_bind_int(st, 2, ch_start);
+    sqlite3_bind_int(st, 3, ch_end);
+    while (sqlite3_step(st) == SQLITE_ROW && *count < max_ids) {
+        int sid = sqlite3_column_int(st, 0);
+        int dup = 0;
+        for (int i = 0; i < *count; i++) {
+            if (ids[i] == sid) { dup = 1; break; }
+        }
+        if (!dup) ids[(*count)++] = sid;
+    }
+    sqlite3_finalize(st);
+}
+
+/* Pick next candidate from pool: prefers unseen sermons, cycles cleanly when pick_another=1 */
+static int pick_from_pool(const int *ids, int count, int current_id, int pick_another) {
+    if (count <= 0) return 0;
+    int cur_idx = -1;
+    for (int i = 0; i < count; i++) {
+        if (ids[i] == current_id) { cur_idx = i; break; }
+    }
+    int start = (pick_another && cur_idx >= 0) ? (cur_idx + 1) % count : 0;
+
+    /* Pass 1: prefer unseen sermon (skipping current_id if possible) */
+    for (int step = 0; step < count; step++) {
+        int sid = ids[(start + step) % count];
+        if (pick_another && count > 1 && sid == current_id) continue;
+        if (!is_sermon_seen(sid)) return sid;
+    }
+    /* Pass 2: all in pool seen; cycle cleanly to next one */
+    for (int step = 0; step < count; step++) {
+        int sid = ids[(start + step) % count];
+        if (pick_another && count > 1 && sid == current_id) continue;
+        return sid;
+    }
+    return ids[0];
 }
 
 int db_get_daily_sermon(const char *iso_date, const LectionaryDay *lect, const PlanDay *plan,
@@ -426,30 +484,45 @@ int db_get_daily_sermon(const char *iso_date, const LectionaryDay *lect, const P
         if (db_get_sermon_by_id(current_id, out) == 0) return 0;
     }
 
+    int pool[128];
+    int n = 0;
     int chosen = 0;
-    /* 1. Try matching one of today's lectionary readings (Gospel/Epistle/OT/Psalm) */
+
+    /* Tier 1: Exact verse-range matches across ALL of today's lectionary readings */
     if (lect) {
-        /* Try reverse order first (Gospel/NT often has richest Spurgeon sermons), then all */
-        for (int pass = 0; pass < 2 && !chosen; pass++) {
-            for (int i = lect->count - 1; i >= 0 && !chosen; i--) {
-                const PassageRef *r = &lect->readings[i];
-                chosen = find_matching_sermon(r->book_id, r->ch_start, r->v_start,
-                                              r->ch_end, r->v_end, current_id, pass == 0);
-            }
+        for (int i = lect->count - 1; i >= 0; i--) {
+            const PassageRef *r = &lect->readings[i];
+            collect_exact_sermons(r->book_id, r->ch_start, r->v_start, r->ch_end, r->v_end, pool, &n, 128);
         }
+        chosen = pick_from_pool(pool, n, current_id, pick_another);
     }
-    /* 2. Fallback: today's Bible-in-a-year chapters */
+
+    /* Tier 2: Exact chapter matches on today's Bible-in-a-Year chapters (if lectionary had 0 exact matches) */
     if (!chosen && plan) {
-        for (int i = 0; i < plan->count && !chosen; i++) {
-            chosen = find_matching_sermon(plan->book_ids[i], plan->chapters[i], 0,
-                                          plan->chapters[i], 0, current_id, 1);
+        n = 0;
+        for (int i = 0; i < plan->count; i++) {
+            collect_exact_sermons(plan->book_ids[i], plan->chapters[i], 0, plan->chapters[i], 0, pool, &n, 128);
         }
+        chosen = pick_from_pool(pool, n, current_id, pick_another);
     }
-    /* 3. Fallback: daily Psalm */
+
+    /* Tier 3: Exact match on today's Daily Psalm */
     if (!chosen && psalm_day >= 1 && psalm_day <= 150) {
-        chosen = find_matching_sermon(19, psalm_day, 0, psalm_day, 0, current_id, 1);
+        n = 0;
+        collect_exact_sermons(19, psalm_day, 0, psalm_day, 0, pool, &n, 128);
+        chosen = pick_from_pool(pool, n, current_id, pick_another);
     }
-    /* 4. Ultimate fallback: sermon #1 */
+
+    /* Tier 4: Last-resort same-chapter lectionary match */
+    if (!chosen && lect) {
+        n = 0;
+        for (int i = lect->count - 1; i >= 0; i--) {
+            const PassageRef *r = &lect->readings[i];
+            collect_chapter_sermons(r->book_id, r->ch_start, r->ch_end, pool, &n, 128);
+        }
+        chosen = pick_from_pool(pool, n, current_id, pick_another);
+    }
+
     if (!chosen) chosen = 1;
 
     /* Pin sermon to iso_date and record in seen_sermons */
