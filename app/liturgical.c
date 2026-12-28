@@ -1,5 +1,6 @@
 #include "liturgical.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Civil date <-> Julian Day Number (Howard Hinnant's exact algorithm) */
@@ -71,7 +72,39 @@ void date_add_days(int *year, int *month, int *day, int delta_days) {
     civil_from_days(z, year, month, day);
 }
 
+void liturgical_sync_tz(void) {
+    /* Static musl binaries on Kindle don't always find Amazon's custom /etc/localtime,
+       so derive the exact local UTC offset by comparing native `date` (which uses
+       Kindle's system timezone & DST) against gmtime(). Works even on BusyBox date. */
+    FILE *fp = popen("date '+%Y %m %d %H %M' 2>/dev/null", "r");
+    if (!fp) return;
+    int ly = 0, lm = 0, ld = 0, lH = 0, lM = 0;
+    int ok = (fscanf(fp, "%d %d %d %d %d", &ly, &lm, &ld, &lH, &lM) == 5);
+    pclose(fp);
+    if (!ok || ly < 2000) return;
+
+    time_t now = time(NULL);
+    struct tm *gm = gmtime(&now);
+    int gy = gm->tm_year + 1900, gm_m = gm->tm_mon + 1, gd = gm->tm_mday;
+    int gH = gm->tm_hour, gM = gm->tm_min;
+
+    int diff_min = (days_from_civil(ly, lm, ld) - days_from_civil(gy, gm_m, gd)) * 1440
+                 + (lH * 60 + lM) - (gH * 60 + gM);
+    /* Round to nearest 15 minutes in case the minute rolled over between popen and gmtime */
+    int rounded = ((diff_min + (diff_min >= 0 ? 7 : -7)) / 15) * 15;
+    if (rounded < -14 * 60 || rounded > 14 * 60) return;
+
+    /* POSIX TZ sign is inverted: UTC-7 (rounded=-420) => "LOC07:00"; UTC+2 => "LOC-02:00" */
+    int abs_m = rounded < 0 ? -rounded : rounded;
+    char posix_tz[32];
+    snprintf(posix_tz, sizeof(posix_tz), "LOC%s%02d:%02d",
+             rounded <= 0 ? "" : "-", abs_m / 60, abs_m % 60);
+    setenv("TZ", posix_tz, 1);
+    tzset();
+}
+
 void date_today(int *year, int *month, int *day) {
+    liturgical_sync_tz();
     time_t now = time(NULL);
     struct tm *lt = localtime(&now);
     *year = lt->tm_year + 1900;

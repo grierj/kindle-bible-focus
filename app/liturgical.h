@@ -25,4 +25,7 @@ void date_add_days(int *year, int *month, int *day, int delta_days);
 /* Fill (year, month, day) with current local date. */
 void date_today(int *year, int *month, int *day);
 
+/* Sync musl libc TZ env from system `date +%z` so localtime() matches Kindle local time. */
+void liturgical_sync_tz(void);
+
 #endif
