@@ -1,0 +1,11 @@
+.cache/
+.toolchain/
+data/
+build/
+*.o
+bible-focus
+bible-focus-arm
+bible-focus-desktop
+*.png
+__pycache__/
+*.pyc
