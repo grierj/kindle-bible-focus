@@ -120,9 +120,20 @@ int main(int argc, char **argv) {
         kindle_input_shutdown();
     }
 
+    int user_requested_exit = app.should_exit;
     ui_free(&app);
     font_shutdown();
     fb_shutdown();
     db_close();
+
+#ifdef KINDLE_BUILD
+    if (user_requested_exit) {
+        /* Restore Kindle UI cleanly whether launched from BibleFocus.sh or SSH */
+        system("lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null || true");
+        system("initctl start framework 2>/dev/null || true");
+    }
+#else
+    (void)user_requested_exit;
+#endif
     return 0;
 }
