@@ -17,72 +17,15 @@ static void on_sig(int sig) {
 }
 
 #ifdef KINDLE_BUILD
-#include <errno.h>
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 typedef struct {
     int under_wrapper;
     int volumd_mount_disabled;
     int volumd_stopped_by_us;
+    int pillow_disabled;
     int unloaded_screensaver;
     int unloaded_ad_screensaver;
     int orig_fl_intensity;
-    pid_t kaf_pid;
-    int kaf_pipe_w;
 } KindleEnv;
-
-static void start_direct_kaf_stub(KindleEnv *env) {
-    env->kaf_pid = -1;
-    env->kaf_pipe_w = -1;
-    if (access("/usr/bin/lua", X_OK) != 0) return;
-    /* Only publish stub if com.lab126.kaf is not already active */
-    if (system("lipc-get-prop com.lab126.kaf frameworkStarted >/dev/null 2>&1") == 0) return;
-    int pfd[2];
-    if (pipe(pfd) != 0) return;
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(pfd[0]);
-        close(pfd[1]);
-        return;
-    }
-    if (pid == 0) {
-        close(pfd[1]);
-        dup2(pfd[0], STDIN_FILENO);
-        close(pfd[0]);
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            if (devnull > 2) close(devnull);
-        }
-        execl("/usr/bin/lua", "lua", "-e",
-              "package.cpath='/usr/lib/lua/?.so;'..package.cpath "
-              "local ok,lipc=pcall(require,'liblipclua') if not ok then os.exit(1) end "
-              "local h=lipc.init('com.lab126.kaf') if not h then os.exit(1) end "
-              "local p=h:register_int_property('frameworkStarted','r') p.value=1 io.read('*a')",
-              (char *)NULL);
-        _exit(127);
-    }
-    close(pfd[0]);
-    fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
-    env->kaf_pid = pid;
-    env->kaf_pipe_w = pfd[1];
-}
-
-static void stop_direct_kaf_stub(KindleEnv *env) {
-    if (env->kaf_pipe_w >= 0) {
-        close(env->kaf_pipe_w);
-        env->kaf_pipe_w = -1;
-    }
-    if (env->kaf_pid > 0) {
-        kill(env->kaf_pid, SIGTERM);
-        int st = 0;
-        while (waitpid(env->kaf_pid, &st, 0) < 0 && errno == EINTR) {}
-        env->kaf_pid = -1;
-    }
-}
 
 static int read_cmd_str(const char *cmd, char *buf, size_t cap) {
     FILE *fp = popen(cmd, "r");
@@ -100,8 +43,6 @@ static int read_cmd_str(const char *cmd, char *buf, size_t cap) {
 static void kindle_direct_enter(KindleEnv *env) {
     memset(env, 0, sizeof(*env));
     env->orig_fl_intensity = -1;
-    env->kaf_pid = -1;
-    env->kaf_pipe_w = -1;
     env->under_wrapper = (getenv("BIBLE_FOCUS_WRAPPER") != NULL);
     if (env->under_wrapper) return;
 
@@ -116,15 +57,11 @@ static void kindle_direct_enter(KindleEnv *env) {
             system("lipc-set-prop com.lab126.blanket unload -s ad_screensaver 2>/dev/null || true");
             env->unloaded_ad_screensaver = 1;
         }
-        /* Match standalone "screensaver" token without matching only "ad_screensaver" */
         char padded[264];
         snprintf(padded, sizeof(padded), " %s ", mods);
         if (strstr(padded, " screensaver ")) {
             system("lipc-set-prop com.lab126.blanket unload -s screensaver 2>/dev/null || true");
             env->unloaded_screensaver = 1;
-        }
-        if (strstr(padded, " splash ")) {
-            system("lipc-set-prop com.lab126.blanket unload -s splash 2>/dev/null || true");
         }
     }
     system("lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 2>/dev/null || true");
@@ -137,25 +74,17 @@ static void kindle_direct_enter(KindleEnv *env) {
             env->volumd_stopped_by_us = 1;
         }
     }
-    system("killall -STOP awesome 2>/dev/null || true");
-    start_direct_kaf_stub(env);
-}
 
-static void kindle_direct_release_usbms(KindleEnv *env) {
-    if (env->volumd_mount_disabled) {
-        system("lipc-set-prop -i com.lab126.volumd disableMounting 0 2>/dev/null || true");
-        env->volumd_mount_disabled = 0;
+    /* Hide Amazon status bar/clock cleanly without tearing down lab126_gui */
+    if (system("lipc-set-prop com.lab126.pillow disableEnablePillow disable 2>/dev/null") == 0) {
+        env->pillow_disabled = 1;
     }
-    if (env->volumd_stopped_by_us) {
-        system("killall -CONT volumd 2>/dev/null || true");
-        env->volumd_stopped_by_us = 0;
-    }
+    system("killall -STOP awesome 2>/dev/null || true");
 }
 
 static void kindle_direct_leave(KindleEnv *env, int user_requested_exit) {
     if (env->under_wrapper) return;
 
-    stop_direct_kaf_stub(env);
     system("lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 2>/dev/null || true");
     if (env->orig_fl_intensity >= 0) {
         char cmd[96];
@@ -169,27 +98,19 @@ static void kindle_direct_leave(KindleEnv *env, int user_requested_exit) {
         system("lipc-set-prop com.lab126.blanket load -s ad_screensaver 2>/dev/null || true");
     }
     system("killall -CONT awesome 2>/dev/null || true");
-
+    if (env->pillow_disabled) {
+        system("lipc-set-prop com.lab126.pillow disableEnablePillow enable 2>/dev/null || true");
+    }
     if (user_requested_exit) {
-        int rc = system("cd / && (initctl start lab126_gui 2>/dev/null || initctl start framework 2>/dev/null)");
-        if (rc != 0) {
-            fprintf(stderr, "Warning: failed to start lab126_gui/framework (rc=%d)\n", rc);
-        }
-        if (env->volumd_mount_disabled || env->volumd_stopped_by_us) {
-            int wait_rc = system(
-                "i=0; ok=0; while [ $i -lt 180 ]; do "
-                "fs=$(lipc-get-prop com.lab126.kaf frameworkStarted 2>/dev/null); "
-                "pubs=$(lipc-probe -l 2>/dev/null); "
-                "if [ \"$fs\" = \"1\" ] && echo \"$pubs\" | grep -q '^com\\.lab126\\.pillow$'; then ok=1; break; fi; "
-                "usleep 500000; i=$((i+1)); done; "
-                "[ $ok -eq 1 ] && sleep 2; [ $ok -eq 1 ]");
-            if (wait_rc != 0) {
-                fprintf(stderr, "Warning: timed out waiting for frameworkStarted before re-enabling USBMS\n");
-            }
-            kindle_direct_release_usbms(env);
-        }
-    } else {
-        kindle_direct_release_usbms(env);
+        system("lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home 2>/dev/null || true");
+    }
+    if (env->volumd_mount_disabled) {
+        system("lipc-set-prop -i com.lab126.volumd disableMounting 0 2>/dev/null || true");
+        env->volumd_mount_disabled = 0;
+    }
+    if (env->volumd_stopped_by_us) {
+        system("killall -CONT volumd 2>/dev/null || true");
+        env->volumd_stopped_by_us = 0;
     }
 }
 #endif
@@ -221,7 +142,7 @@ int main(int argc, char **argv) {
         signal(SIGTERM, on_sig);
         signal(SIGHUP, on_sig);
         kindle_input_set_running_flag(&g_running);
-        /* Pause volumd BEFORE opening /mnt/us SQLite DBs on direct SSH launches */
+        /* Inhibit USBMS BEFORE opening /mnt/us SQLite DBs on direct SSH launches */
         kindle_direct_enter(&kenv);
     }
 #endif

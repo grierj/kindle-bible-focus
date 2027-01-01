@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -218,6 +219,12 @@ int kindle_input_init(void) {
         if (g_power_fd >= 0) { close(g_power_fd); g_power_fd = -1; }
         return -1;
     }
+#ifdef EVIOCGRAB
+    /* Exclusive grab of touchscreen so taps never leak to Xorg/Kindle UI underneath */
+    if (ioctl(g_touch_fd, EVIOCGRAB, 1) != 0) {
+        perror("EVIOCGRAB /dev/input/event1");
+    }
+#endif
     start_powerd_listener();
     g_last_t1_reset = 0;
     return 0;
@@ -225,7 +232,13 @@ int kindle_input_init(void) {
 
 void kindle_input_shutdown(void) {
     stop_powerd_listener();
-    if (g_touch_fd >= 0) { close(g_touch_fd); g_touch_fd = -1; }
+    if (g_touch_fd >= 0) {
+#ifdef EVIOCGRAB
+        ioctl(g_touch_fd, EVIOCGRAB, 0);
+#endif
+        close(g_touch_fd);
+        g_touch_fd = -1;
+    }
     if (g_power_fd >= 0) { close(g_power_fd); g_power_fd = -1; }
 }
 

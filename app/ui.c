@@ -44,8 +44,8 @@ typedef enum {
     ACT_CHAPTER_PREV,
     ACT_CHAPTER_NEXT,
     ACT_MARK_CURRENT_DONE,
-    ACT_LECT_ALL_RESTART,
-    ACT_LECT_ALL_FINISH,
+    ACT_READER_RESTART,
+    ACT_READER_FINISH,
     ACT_COMM_BACK,
     ACT_COMM_TAB,
     ACT_COMM_REFRESH_EW,
@@ -975,16 +975,21 @@ static void render_reader(AppState *app) {
     int total_pages = app->page_count > 0 ? app->page_count : 1;
     snprintf(pg, sizeof(pg), "Page %d of %d", app->page_idx + 1, total_pages);
 
-    if (app->read_kind == READ_CHAPTER || app->read_kind == READ_PSALM) {
+    int has_finish_restart =
+        (app->read_kind == READ_LECTIONARY_ALL && app->lect.count > 0) ||
+        (app->read_kind == READ_PLAN_DAY && app->plan.count > 0) ||
+        (app->read_kind == READ_PSALM);
+
+    if (app->read_kind == READ_CHAPTER) {
         font_draw_centered(FONT_SANS_REG, 24, 360, SCREEN_W - 220, 1406, COL_GRAY, pg);
         draw_button(24, 1364, 175, 64, "‹ Prev Ch", 0, ACT_CHAPTER_PREV, 0, 0);
         draw_button(210, 1364, 135, 64, "Books", 0, ACT_OPEN_BROWSER, 0, 0);
         draw_button(SCREEN_W - 199, 1364, 175, 64, "Next Ch ›", 0, ACT_CHAPTER_NEXT, 0, 0);
-    } else if (app->read_kind == READ_LECTIONARY_ALL && app->lect.count > 0 && app->page_idx + 1 >= total_pages) {
+    } else if (has_finish_restart && app->page_idx + 1 >= total_pages) {
         font_draw_centered(FONT_SANS_REG, 24, 190, SCREEN_W - 380, 1406, COL_GRAY, pg);
         draw_button(24, 1364, 155, 64, "‹ Prev", 0, ACT_PAGE_PREV, 0, 0);
-        draw_button(SCREEN_W - 364, 1364, 166, 64, "Restart", 0, ACT_LECT_ALL_RESTART, 0, 0);
-        draw_button(SCREEN_W - 186, 1364, 162, 64, "Finish", 1, ACT_LECT_ALL_FINISH, 0, 0);
+        draw_button(SCREEN_W - 364, 1364, 166, 64, "Restart", 0, ACT_READER_RESTART, 0, 0);
+        draw_button(SCREEN_W - 186, 1364, 162, 64, "Finish", 1, ACT_READER_FINISH, 0, 0);
     } else {
         int pg_right = app->read_progress_key[0] ? (SCREEN_W - 380) : (SCREEN_W - 200);
         font_draw_centered(FONT_SANS_REG, 24, 190, pg_right, 1406, COL_GRAY, pg);
@@ -1444,6 +1449,8 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             app->screen = SCREEN_READER;
             app->read_kind = READ_PLAN_DAY;
             app->read_is_excerpt = 0;
+            app->expanded_from_lect = 0;
+            app->trans_dropdown_open = 0;
             app->read_book_id = app->plan.count > 0 ? app->plan.book_ids[0] : 1;
             app->read_chapter = app->plan.count > 0 ? app->plan.chapters[0] : 1;
             snprintf(app->read_title, sizeof(app->read_title), "Day %d · %s", app->settings.plan_day, app->plan.label);
@@ -1639,26 +1646,37 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             }
             break;
 
-        case ACT_LECT_ALL_RESTART:
+        case ACT_READER_RESTART:
             app->page_idx = 0;
             update_reader_anchor(app);
             ui_render(app, REFRESH_PARTIAL);
             break;
 
-        case ACT_LECT_ALL_FINISH:
-            if (app->lect.count > 0) {
-                char key_bufs[MAX_LECT_READINGS][64];
-                const char *key_ptrs[MAX_LECT_READINGS];
-                int n = app->lect.count > MAX_LECT_READINGS ? MAX_LECT_READINGS : app->lect.count;
-                for (int i = 0; i < n; i++) {
-                    snprintf(key_bufs[i], sizeof(key_bufs[i]), "lect:%s:%d", app->lit.iso_date, i);
-                    key_ptrs[i] = key_bufs[i];
+        case ACT_READER_FINISH:
+            if (app->read_kind == READ_LECTIONARY_ALL) {
+                if (app->lect.count > 0) {
+                    char key_bufs[MAX_LECT_READINGS][64];
+                    const char *key_ptrs[MAX_LECT_READINGS];
+                    int n = app->lect.count > MAX_LECT_READINGS ? MAX_LECT_READINGS : app->lect.count;
+                    for (int i = 0; i < n; i++) {
+                        snprintf(key_bufs[i], sizeof(key_bufs[i]), "lect:%s:%d", app->lit.iso_date, i);
+                        key_ptrs[i] = key_bufs[i];
+                    }
+                    if (db_set_done_many(key_ptrs, n, 1) == 0) {
+                        snprintf(app->toast, sizeof(app->toast), "All lectionary readings marked as read");
+                    } else {
+                        snprintf(app->toast, sizeof(app->toast), "Could not save reading progress");
+                    }
                 }
-                if (db_set_done_many(key_ptrs, n, 1) == 0) {
-                    snprintf(app->toast, sizeof(app->toast), "All lectionary readings marked as read");
-                } else {
-                    snprintf(app->toast, sizeof(app->toast), "Could not save reading progress");
-                }
+            } else if (app->read_kind == READ_PLAN_DAY) {
+                app->settings.plan_day = (app->settings.plan_day % 365) + 1;
+                db_save_setting_int("plan_day", app->settings.plan_day);
+                db_get_plan_day(app->settings.plan_id, app->settings.plan_day, &app->plan);
+                snprintf(app->toast, sizeof(app->toast), "Advanced to Day %d (%s)", app->settings.plan_day, app->plan.label);
+            } else if (app->read_kind == READ_PSALM) {
+                app->settings.psalm_day = (app->settings.psalm_day % 150) + 1;
+                db_save_setting_int("psalm_day", app->settings.psalm_day);
+                snprintf(app->toast, sizeof(app->toast), "Advanced to Psalm %d", app->settings.psalm_day);
             }
             app->screen = SCREEN_HOME;
             ui_render(app, REFRESH_FULL);
