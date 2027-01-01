@@ -72,7 +72,11 @@ int db_open(const char *content_db_path, const char *state_db_path) {
 
 void db_close(void) {
     if (g_content) { sqlite3_close(g_content); g_content = NULL; }
-    if (g_state)   { sqlite3_close(g_state);   g_state = NULL; }
+    if (g_state) {
+        sqlite3_wal_checkpoint_v2(g_state, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+        sqlite3_close(g_state);
+        g_state = NULL;
+    }
 }
 
 int db_get_book(int book_id, BookInfo *out) {
@@ -174,24 +178,42 @@ int db_is_done(const char *item_key) {
     return done;
 }
 
-void db_set_done(const char *item_key, int done) {
+int db_set_done(const char *item_key, int done) {
     sqlite3_stmt *st = NULL;
+    int rc = -1;
     if (done) {
         char ts[32];
         now_iso(ts, sizeof(ts));
         if (sqlite3_prepare_v2(g_state, "INSERT OR REPLACE INTO progress(item_key, completed_at) VALUES(?, ?)", -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_text(st, 1, item_key, -1, SQLITE_STATIC);
             sqlite3_bind_text(st, 2, ts, -1, SQLITE_STATIC);
-            sqlite3_step(st);
+            if (sqlite3_step(st) == SQLITE_DONE) rc = 0;
             sqlite3_finalize(st);
         }
     } else {
         if (sqlite3_prepare_v2(g_state, "DELETE FROM progress WHERE item_key=?", -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_text(st, 1, item_key, -1, SQLITE_STATIC);
-            sqlite3_step(st);
+            if (sqlite3_step(st) == SQLITE_DONE) rc = 0;
             sqlite3_finalize(st);
         }
     }
+    return rc;
+}
+
+int db_set_done_many(const char *const *item_keys, int count, int done) {
+    if (count <= 0) return 0;
+    if (sqlite3_exec(g_state, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) return -1;
+    for (int i = 0; i < count; i++) {
+        if (db_set_done(item_keys[i], done) != 0) {
+            sqlite3_exec(g_state, "ROLLBACK;", NULL, NULL, NULL);
+            return -1;
+        }
+    }
+    if (sqlite3_exec(g_state, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+        sqlite3_exec(g_state, "ROLLBACK;", NULL, NULL, NULL);
+        return -1;
+    }
+    return 0;
 }
 
 int db_get_lectionary(char lit_year, const char *slot_key, LectionaryDay *out) {
@@ -213,43 +235,56 @@ int db_get_lectionary(char lit_year, const char *slot_key, LectionaryDay *out) {
         sqlite3_finalize(st);
     }
 
+    int has_alt_idx = 1;
     if (sqlite3_prepare_v2(g_content,
-            "SELECT citation, book_id, ch_start, v_start, ch_end, v_end "
+            "SELECT citation, book_id, ch_start, v_start, ch_end, v_end, alt_idx "
             "FROM lectionary_readings WHERE lit_year=? AND slot_key=? ORDER BY seq ASC",
-            -1, &st, NULL) != SQLITE_OK) return -1;
+            -1, &st, NULL) != SQLITE_OK) {
+        has_alt_idx = 0;
+        if (sqlite3_prepare_v2(g_content,
+                "SELECT citation, book_id, ch_start, v_start, ch_end, v_end "
+                "FROM lectionary_readings WHERE lit_year=? AND slot_key=? ORDER BY seq ASC",
+                -1, &st, NULL) != SQLITE_OK) return -1;
+    }
 
     sqlite3_bind_text(st, 1, yr, -1, SQLITE_STATIC);
     sqlite3_bind_text(st, 2, slot_key, -1, SQLITE_STATIC);
 
-    /* Deduplicate display items if a single citation had multiple comma segments:
-       keep first segment per unique citation, OR keep all segments cleanly.
-       Actually keeping unique citations grouped or separate: we keep each parsed range,
-       merging consecutive segments that share the exact same citation into one passage span! */
-    while (sqlite3_step(st) == SQLITE_ROW && out->count < MAX_LECT_READINGS) {
+    /* Group consecutive rows sharing the exact same citation into one PassageRef
+       while preserving every distinct segment (including 'A or B' alternatives
+       and non-contiguous verse ranges like '1-2, 12-17'). */
+    while (sqlite3_step(st) == SQLITE_ROW) {
         const char *cit = (const char *)sqlite3_column_text(st, 0);
+        if (!cit) continue;
         int bid = sqlite3_column_int(st, 1);
         int c1  = sqlite3_column_int(st, 2);
         int v1  = sqlite3_column_int(st, 3);
         int c2  = sqlite3_column_int(st, 4);
         int v2  = sqlite3_column_int(st, 5);
+        int alt = has_alt_idx ? sqlite3_column_int(st, 6) : 0;
 
-        if (out->count > 0 && strcmp(out->readings[out->count - 1].citation, cit) == 0 &&
-            out->readings[out->count - 1].book_id == bid) {
-            /* Extend end of same citation */
-            PassageRef *prev = &out->readings[out->count - 1];
-            if (c2 > prev->ch_end || (c2 == prev->ch_end && v2 > prev->v_end)) {
-                prev->ch_end = c2;
-                prev->v_end = v2;
-            }
-            continue;
+        PassageRef *r = NULL;
+        if (out->count > 0 && strcmp(out->readings[out->count - 1].citation, cit) == 0) {
+            r = &out->readings[out->count - 1];
+        } else {
+            if (out->count >= MAX_LECT_READINGS) break;
+            r = &out->readings[out->count++];
+            snprintf(r->citation, sizeof(r->citation), "%s", cit);
+            r->book_id  = bid;
+            r->ch_start = c1;
+            r->v_start  = v1;
+            r->ch_end   = c2;
+            r->v_end    = v2;
         }
-        PassageRef *r = &out->readings[out->count++];
-        snprintf(r->citation, sizeof(r->citation), "%s", cit);
-        r->book_id  = bid;
-        r->ch_start = c1;
-        r->v_start  = v1;
-        r->ch_end   = c2;
-        r->v_end    = v2;
+        if (r->seg_count < MAX_PASSAGE_SEGS) {
+            PassageSeg *seg = &r->segs[r->seg_count++];
+            seg->book_id  = bid;
+            seg->ch_start = c1;
+            seg->v_start  = v1;
+            seg->ch_end   = c2;
+            seg->v_end    = v2;
+            seg->alt_idx  = alt;
+        }
     }
     sqlite3_finalize(st);
     return out->count > 0 ? 0 : -1;
@@ -492,7 +527,14 @@ int db_get_daily_sermon(const char *iso_date, const LectionaryDay *lect, const P
     if (lect) {
         for (int i = lect->count - 1; i >= 0; i--) {
             const PassageRef *r = &lect->readings[i];
-            collect_exact_sermons(r->book_id, r->ch_start, r->v_start, r->ch_end, r->v_end, pool, &n, 128);
+            if (r->seg_count > 0) {
+                for (int s = 0; s < r->seg_count; s++) {
+                    const PassageSeg *seg = &r->segs[s];
+                    collect_exact_sermons(seg->book_id, seg->ch_start, seg->v_start, seg->ch_end, seg->v_end, pool, &n, 128);
+                }
+            } else {
+                collect_exact_sermons(r->book_id, r->ch_start, r->v_start, r->ch_end, r->v_end, pool, &n, 128);
+            }
         }
         chosen = pick_from_pool(pool, n, current_id, pick_another);
     }
@@ -518,7 +560,13 @@ int db_get_daily_sermon(const char *iso_date, const LectionaryDay *lect, const P
         n = 0;
         for (int i = lect->count - 1; i >= 0; i--) {
             const PassageRef *r = &lect->readings[i];
-            collect_chapter_sermons(r->book_id, r->ch_start, r->ch_end, pool, &n, 128);
+            if (r->seg_count > 0) {
+                for (int s = 0; s < r->seg_count; s++) {
+                    collect_chapter_sermons(r->segs[s].book_id, r->segs[s].ch_start, r->segs[s].ch_end, pool, &n, 128);
+                }
+            } else {
+                collect_chapter_sermons(r->book_id, r->ch_start, r->ch_end, pool, &n, 128);
+            }
         }
         chosen = pick_from_pool(pool, n, current_id, pick_another);
     }

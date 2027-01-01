@@ -165,29 +165,25 @@ def resolve_book(name: str):
     return None
 
 
-def parse_reference(ref_str: str):
-    """Parse a scripture reference string into a list of (book_id, ch1, v1, ch2, v2).
-
-    v1=0, v2=0 means entire chapter(s). Handles complex RCL citations like:
-      - 'Isaiah 58:1-9a (9b-12)'
-      - 'Genesis 2:15-17; 3:1-7'
-      - 'Psalm 105:1-6, 37-45'
-      - 'Psalm 23'
-      - 'Jude 17-25'
-      - 'Genesis 18:1-15, (21:1-7)'
-    """
-    if not ref_str:
+def _parse_single_alternative(alt_str: str):
+    """Parse a single scripture reference alternative into [(book_id, ch1, v1, ch2, v2), ...]."""
+    if not alt_str:
         return []
-    # Normalize dashes, strip optional parentheses (include optional verses cleanly!)
-    s = ref_str.replace("–", "-").replace("—", "-").replace("\u00a0", " ")
-    s = re.sub(r"[()\[\]]", " ", s)
+    # Normalize dashes and whitespace
+    s = alt_str.replace("–", "-").replace("—", "-").replace("\u00a0", " ")
+    # Convert optional bracketed/parenthesized verse groups into comma-separated segments:
+    # e.g. "Matthew 15:[10-20] 21-28" -> "Matthew 15:10-20, 21-28"
+    #      "Luke 2:1-14 [15-20]"      -> "Luke 2:1-14, 15-20"
+    #      "Exodus 12:1-4 [5-10] 11-14" -> "Exodus 12:1-4, 5-10, 11-14"
+    s = re.sub(r":\s*[\(\[]\s*", ":", s)
+    s = re.sub(r"[\(\[]", ", ", s)
+    s = re.sub(r"[\)\]]", ", ", s)
+    # Handle "Psalm 42 and 43" -> "Psalm 42, 43"
+    s = re.sub(r"(?<=\d)\s+and\s+(?=\d)", ", ", s, flags=re.I)
     s = re.sub(r"\s+", " ", s).strip().rstrip(".;,")
 
-    # If citation offers an " or " alternative (e.g. "Psalm 146:5-10 or Luke 1:46b-55"), take primary
-    s = re.split(r"\s+or\s+", s, maxsplit=1, flags=re.I)[0].strip()
-
-    # Split top-level book prefix from reference body (tolerates missing space like "Isaiah35:1-10")
-    m = re.match(r"^((?:[123]|I{1,3})\s+)?([A-Za-z][A-Za-z\s.]+?)\s*(\d.*)$", s)
+    # Split top-level book prefix from reference body (tolerates "Isaiah35:1-10", "1John 2:1-6", "Proverbs: 19:24-29")
+    m = re.match(r"^((?:[123]|I{1,3})\s*)?([A-Za-z][A-Za-z\s.]+?):?\s*(\d.*)$", s)
     if not m:
         # Whole single-chapter book like "Obadiah" or "Jude"
         bid = resolve_book(s)
@@ -204,6 +200,11 @@ def parse_reference(ref_str: str):
     # Strip verse sub-letters like 9a, 14b
     rest = re.sub(r"(\d+)[a-zA-Z]+\b", r"\1", rest)
 
+    # Separate concatenated passages missing a delimiter (e.g. "65:1-8, 9-13 Isaiah 48:6-11")
+    # Only insert ';' after a completed chapter:verse or range so numbered book prefixes
+    # like "; 2 Kings 17:24-41" are never split between "2" and "Kings".
+    rest = re.sub(r"(\d+:\d+(?:-\d+)?|\d+-\d+)\s+(?=(?:(?:[123]|I{1,3})\s*)?[A-Za-z])", r"\1; ", rest)
+
     results = []
     cur_ch = 1 if bid in SINGLE_CHAPTER_BOOKS else None
 
@@ -214,7 +215,7 @@ def parse_reference(ref_str: str):
         if not part:
             continue
         # Check if part itself starts with a new book name
-        mb = re.match(r"^((?:[123]|I{1,3})\s+)?([A-Za-z][A-Za-z\s.]+?)\s+(\d.*)$", part)
+        mb = re.match(r"^((?:[123]|I{1,3})\s*)?([A-Za-z][A-Za-z\s.]+?):?\s+(\d.*)$", part)
         if mb:
             nbid = resolve_book(((mb.group(1) or "") + mb.group(2)).strip())
             if nbid:
@@ -266,5 +267,47 @@ def parse_reference(ref_str: str):
                 results.append((bid, a, 0, a, 0))
             continue
 
-    # Merge contiguous/adjacent ranges in same book if helpful? Keep exact segments!
-    return results
+    # Merge overlapping or immediately adjacent verse ranges in the same (book, chapter),
+    # e.g. "Isaiah 58:1-9a [9b-12]" -> 58:1-12, "Exodus 12:1-4 [5-10] 11-14" -> 12:1-14.
+    merged = []
+    for seg in results:
+        if merged:
+            pb, pc1, pv1, pc2, pv2 = merged[-1]
+            sb, sc1, sv1, sc2, sv2 = seg
+            if pb == sb and pc1 == pc2 == sc1 == sc2 and pv1 > 0 and sv1 > 0 and sv1 <= pv2 + 1:
+                merged[-1] = (pb, pc1, min(pv1, sv1), pc2, max(pv2, sv2))
+                continue
+        merged.append(seg)
+    return merged
+
+
+def parse_reference_alts(ref_str: str):
+    """Parse a scripture reference (including 'A or B' alternatives) into
+    [(alt_idx, book_id, ch1, v1, ch2, v2), ...].
+
+    Each 'or'-separated branch keeps its own alt_idx (0, 1, ...) so the reader
+    can display every canonical alternative with its own heading and divider.
+    """
+    if not ref_str:
+        return []
+    alts = re.split(r"\s+or\s+", ref_str, flags=re.I)
+    out = []
+    for alt_idx, alt in enumerate(alts):
+        for seg in _parse_single_alternative(alt.strip()):
+            out.append((alt_idx, *seg))
+    return out
+
+
+def parse_reference(ref_str: str):
+    """Parse a scripture reference string into a list of (book_id, ch1, v1, ch2, v2).
+
+    v1=0, v2=0 means entire chapter(s). Handles complex RCL citations like:
+      - 'Isaiah 58:1-9a (9b-12)'
+      - 'Genesis 2:15-17; 3:1-7'
+      - 'Psalm 105:1-6, 37-45'
+      - 'Psalm 146:5-10 or Luke 1:46b-55'
+      - 'Psalm 23'
+      - 'Jude 17-25'
+      - 'Genesis 18:1-15, (21:1-7)'
+    """
+    return [(bid, c1, v1, c2, v2) for (_, bid, c1, v1, c2, v2) in parse_reference_alts(ref_str)]

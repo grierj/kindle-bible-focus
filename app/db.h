@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-#define MAX_LECT_READINGS 12
+#define MAX_LECT_READINGS 32
+#define MAX_PASSAGE_SEGS  12
 #define MAX_PLAN_CHAPTERS 12
 #define MAX_TRANSLATIONS  8
 
@@ -22,12 +23,23 @@ typedef struct {
 } TranslationInfo;
 
 typedef struct {
+    int book_id;
+    int ch_start;
+    int v_start; /* 0 = whole chapter */
+    int ch_end;
+    int v_end;
+    int alt_idx; /* 0 for first 'or' alternative, 1 for second, etc. */
+} PassageSeg;
+
+typedef struct {
     char citation[96];
     int book_id;
     int ch_start;
     int v_start; /* 0 = whole chapter */
     int ch_end;
     int v_end;
+    int seg_count;
+    PassageSeg segs[MAX_PASSAGE_SEGS];
 } PassageRef;
 
 typedef struct {
@@ -102,7 +114,8 @@ void db_save_setting_int(const char *key, int val);
 
 /* Progress tracking (checkmarks) */
 int  db_is_done(const char *item_key);
-void db_set_done(const char *item_key, int done);
+int  db_set_done(const char *item_key, int done);
+int  db_set_done_many(const char *const *item_keys, int count, int done);
 
 /* Lectionary lookup by (lit_year, slot_key) */
 int  db_get_lectionary(char lit_year, const char *slot_key, LectionaryDay *out);

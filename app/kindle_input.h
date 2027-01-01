@@ -17,6 +17,7 @@ typedef struct {
 
 int  kindle_input_init(void);
 void kindle_input_shutdown(void);
+void kindle_input_set_running_flag(const volatile int *running);
 
 /* Wait for next touch or power button event (timeout_ms < 0 = wait forever). */
 InputEvent kindle_input_wait(int timeout_ms);
@@ -26,7 +27,9 @@ int  kindle_get_battery(void);
 int  kindle_get_frontlight(void);
 void kindle_set_frontlight(int level); /* 0..4095 */
 
-/* Enter low-power sleep until power button pressed. Restores frontlight on wake. */
-void kindle_enter_sleep(int saved_frontlight);
+/* Enter low-power sleep until woken (power button or cover). Restores frontlight on wake.
+   app_initiated=1 when triggered by Settings->Sleep or idle timeout; 0 when triggered by powerd.
+   Returns 0 on normal wake, -1 if interrupted by a termination signal. */
+int  kindle_enter_sleep(int saved_frontlight, int app_initiated);
 
 #endif

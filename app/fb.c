@@ -6,6 +6,7 @@
 static uint8_t g_canvas[SCREEN_W * SCREEN_H];
 
 #ifdef KINDLE_BUILD
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -60,6 +61,7 @@ static size_t g_fb_size = 0;
 static uint32_t g_fb_stride = 1088;
 static uint32_t g_fb_yoffset = 0;
 static uint32_t g_marker = 1;
+static uint32_t g_last_marker = 0;
 static int g_partial_count = 0;
 #else
 #include <png.h>
@@ -257,10 +259,29 @@ void fb_flush_region(int x, int y, int w, int h, RefreshMode mode) {
     if (ioctl(g_fb_fd, MXCFB_SEND_UPDATE, &upd) != 0) {
         /* Fallback to GL16 if REAGL rejected */
         upd.waveform_mode = WAVEFORM_MODE_GL16;
-        ioctl(g_fb_fd, MXCFB_SEND_UPDATE, &upd);
+        if (ioctl(g_fb_fd, MXCFB_SEND_UPDATE, &upd) == 0) {
+            g_last_marker = upd.update_marker;
+        }
+    } else {
+        g_last_marker = upd.update_marker;
     }
 #else
     (void)mode;
+#endif
+}
+
+void fb_wait_complete(void) {
+#ifdef KINDLE_BUILD
+    if (g_fb_fd < 0 || g_last_marker == 0) return;
+    struct mxcfb_update_marker_data mdata;
+    memset(&mdata, 0, sizeof(mdata));
+    mdata.update_marker = g_last_marker;
+    while (ioctl(g_fb_fd, MXCFB_WAIT_FOR_UPDATE_COMPLETE, &mdata) < 0) {
+        if (errno == EINTR) continue;
+        perror("MXCFB_WAIT_FOR_UPDATE_COMPLETE");
+        break;
+    }
+    g_last_marker = 0;
 #endif
 }
 

@@ -44,6 +44,8 @@ typedef enum {
     ACT_CHAPTER_PREV,
     ACT_CHAPTER_NEXT,
     ACT_MARK_CURRENT_DONE,
+    ACT_LECT_ALL_RESTART,
+    ACT_LECT_ALL_FINISH,
     ACT_COMM_BACK,
     ACT_COMM_TAB,
     ACT_COMM_REFRESH_EW,
@@ -389,6 +391,116 @@ static void add_verses_to_doc(LayoutDoc *d, const char *heading, const VerseList
     }
 }
 
+static void extract_alt_label(const char *citation, int alt_idx, char *out, size_t out_sz) {
+    if (!citation || !*citation) {
+        if (out_sz > 0) out[0] = '\0';
+        return;
+    }
+    const char *seg_start = citation;
+    int cur = 0;
+    const char *p = citation;
+    while (*p) {
+        if (isspace((unsigned char)p[0]) &&
+            (p[1] == 'o' || p[1] == 'O') &&
+            (p[2] == 'r' || p[2] == 'R') &&
+            isspace((unsigned char)p[3])) {
+            if (cur == alt_idx) {
+                const char *s = seg_start;
+                const char *e = p;
+                while (s < e && isspace((unsigned char)*s)) s++;
+                while (e > s && isspace((unsigned char)e[-1])) e--;
+                size_t len = (size_t)(e - s);
+                if (len >= out_sz) len = out_sz - 1;
+                memcpy(out, s, len);
+                out[len] = '\0';
+                return;
+            }
+            cur++;
+            p += 4;
+            while (*p && isspace((unsigned char)*p)) p++;
+            seg_start = p;
+            continue;
+        }
+        p++;
+    }
+    if (cur == alt_idx) {
+        const char *s = seg_start;
+        while (*s && isspace((unsigned char)*s)) s++;
+        const char *e = s + strlen(s);
+        while (e > s && isspace((unsigned char)e[-1])) e--;
+        size_t len = (size_t)(e - s);
+        if (len >= out_sz) len = out_sz - 1;
+        memcpy(out, s, len);
+        out[len] = '\0';
+        return;
+    }
+    snprintf(out, out_sz, "%s", citation);
+}
+
+static void add_passage_ref_to_doc(LayoutDoc *d, const PassageRef *r, const char *translation, int px) {
+    int count = r->seg_count > 0 ? r->seg_count : 1;
+    int groups_rendered = 0;
+    int prev_alt = -1;
+    int prev_book = -1;
+    int prev_ch = -1;
+
+    for (int s = 0; s < count; s++) {
+        PassageSeg seg;
+        if (r->seg_count > 0) {
+            seg = r->segs[s];
+        } else {
+            seg.book_id  = r->book_id;
+            seg.ch_start = r->ch_start;
+            seg.v_start  = r->v_start;
+            seg.ch_end   = r->ch_end;
+            seg.v_end    = r->v_end;
+            seg.alt_idx  = 0;
+        }
+
+        VerseList vl;
+        db_get_passage(translation, seg.book_id, seg.ch_start, seg.v_start, seg.ch_end, seg.v_end, &vl);
+        if (vl.count == 0) {
+            db_free_verses(&vl);
+            continue;
+        }
+
+        if (seg.alt_idx != prev_alt) {
+            if (groups_rendered > 0) {
+                doc_push_line(d, LTYPE_GAP, FONT_SERIF_REG, px, 12, 0, seg.book_id, seg.ch_start, 0, "", "", 0);
+                doc_add_wrapped(d, LTYPE_SUBTITLE, FONT_SERIF_ITALIC, px - 2, (px - 2) * 140 / 100,
+                                READER_CONTENT_W, 0, seg.book_id, seg.ch_start, 0, "", "— or —");
+                doc_push_line(d, LTYPE_GAP, FONT_SERIF_REG, px, 12, 0, seg.book_id, seg.ch_start, 0, "", "", 0);
+            }
+            char heading[96];
+            extract_alt_label(r->citation, seg.alt_idx, heading, sizeof(heading));
+            add_verses_to_doc(d, heading, &vl, px, 1);
+            groups_rendered++;
+            prev_alt = seg.alt_idx;
+        } else if (seg.book_id == prev_book && seg.ch_start == prev_ch) {
+            /* Non-contiguous verses in the same chapter (e.g. "2:1-2, 12-17") */
+            doc_add_wrapped(d, LTYPE_SUBTITLE, FONT_SANS_REG, px - 6, (px - 6) * 130 / 100,
+                            READER_CONTENT_W, 0, seg.book_id, seg.ch_start, 0, "", "•  •  •");
+            doc_push_line(d, LTYPE_GAP, FONT_SERIF_REG, px, 8, 0, seg.book_id, seg.ch_start, 0, "", "", 0);
+            add_verses_to_doc(d, NULL, &vl, px, 0);
+        } else {
+            /* Continuation in another chapter or book within the same alternative */
+            BookInfo bi;
+            char ch_hdr[64];
+            if (db_get_book(seg.book_id, &bi) == 0) {
+                snprintf(ch_hdr, sizeof(ch_hdr), "%s %d", bi.name, seg.ch_start);
+            } else {
+                snprintf(ch_hdr, sizeof(ch_hdr), "Chapter %d", seg.ch_start);
+            }
+            doc_push_line(d, LTYPE_GAP, FONT_SERIF_REG, px, 16, 0, seg.book_id, seg.ch_start, 0, "", "", 0);
+            add_verses_to_doc(d, ch_hdr, &vl, px, 1);
+        }
+
+        prev_book = seg.book_id;
+        prev_ch = vl.rows[vl.count - 1].chapter;
+        db_free_verses(&vl);
+    }
+}
+
 static void rebuild_reader_doc(AppState *app, int preserve_anchor) {
     int saved_b = app->anchor_book, saved_c = app->anchor_ch, saved_v = app->anchor_verse;
     int old_pages = g_doc.page_count > 0 ? g_doc.page_count : 1;
@@ -414,19 +526,20 @@ static void rebuild_reader_doc(AppState *app, int preserve_anchor) {
         doc_push_line(&g_doc, LTYPE_RULE, FONT_SERIF_REG, px, 28, 0, 0, 0, 0, "", "", 0);
         doc_add_prose(&g_doc, app->sermon.body, px, READER_CONTENT_W, 0, 0);
     } else if (app->read_kind == READ_LECTIONARY_ONE) {
-        VerseList vl;
-        db_get_passage(app->settings.translation, app->read_book_id,
-                       app->read_ch_start, app->read_v_start, app->read_ch_end, app->read_v_end, &vl);
-        add_verses_to_doc(&g_doc, app->read_title, &vl, px, 1);
-        db_free_verses(&vl);
+        if (app->read_lect_idx >= 0 && app->read_lect_idx < app->lect.count) {
+            add_passage_ref_to_doc(&g_doc, &app->lect.readings[app->read_lect_idx], app->settings.translation, px);
+        } else {
+            VerseList vl;
+            db_get_passage(app->settings.translation, app->read_book_id,
+                           app->read_ch_start, app->read_v_start, app->read_ch_end, app->read_v_end, &vl);
+            add_verses_to_doc(&g_doc, app->read_title, &vl, px, 1);
+            db_free_verses(&vl);
+        }
     } else if (app->read_kind == READ_LECTIONARY_ALL) {
         for (int i = 0; i < app->lect.count; i++) {
             const PassageRef *r = &app->lect.readings[i];
-            VerseList vl;
-            db_get_passage(app->settings.translation, r->book_id, r->ch_start, r->v_start, r->ch_end, r->v_end, &vl);
             if (i > 0) doc_push_line(&g_doc, LTYPE_RULE, FONT_SERIF_REG, px, 36, 0, r->book_id, r->ch_start, 0, "", "", 0);
-            add_verses_to_doc(&g_doc, r->citation, &vl, px, 1);
-            db_free_verses(&vl);
+            add_passage_ref_to_doc(&g_doc, r, app->settings.translation, px);
         }
     } else if (app->read_kind == READ_PLAN_DAY) {
         for (int i = 0; i < app->plan.count; i++) {
@@ -859,14 +972,22 @@ static void render_reader(AppState *app) {
     /* Footer bar */
     fb_hline(0, 1348, SCREEN_W, 2, COL_LIGHT);
     char pg[48];
-    snprintf(pg, sizeof(pg), "Page %d of %d", app->page_idx + 1, app->page_count > 0 ? app->page_count : 1);
-    font_draw_centered(FONT_SANS_REG, 24, 300, SCREEN_W - 300, 1406, COL_GRAY, pg);
+    int total_pages = app->page_count > 0 ? app->page_count : 1;
+    snprintf(pg, sizeof(pg), "Page %d of %d", app->page_idx + 1, total_pages);
 
     if (app->read_kind == READ_CHAPTER || app->read_kind == READ_PSALM) {
+        font_draw_centered(FONT_SANS_REG, 24, 360, SCREEN_W - 220, 1406, COL_GRAY, pg);
         draw_button(24, 1364, 175, 64, "‹ Prev Ch", 0, ACT_CHAPTER_PREV, 0, 0);
         draw_button(210, 1364, 135, 64, "Books", 0, ACT_OPEN_BROWSER, 0, 0);
         draw_button(SCREEN_W - 199, 1364, 175, 64, "Next Ch ›", 0, ACT_CHAPTER_NEXT, 0, 0);
+    } else if (app->read_kind == READ_LECTIONARY_ALL && app->lect.count > 0 && app->page_idx + 1 >= total_pages) {
+        font_draw_centered(FONT_SANS_REG, 24, 190, SCREEN_W - 380, 1406, COL_GRAY, pg);
+        draw_button(24, 1364, 155, 64, "‹ Prev", 0, ACT_PAGE_PREV, 0, 0);
+        draw_button(SCREEN_W - 364, 1364, 166, 64, "Restart", 0, ACT_LECT_ALL_RESTART, 0, 0);
+        draw_button(SCREEN_W - 186, 1364, 162, 64, "Finish", 1, ACT_LECT_ALL_FINISH, 0, 0);
     } else {
+        int pg_right = app->read_progress_key[0] ? (SCREEN_W - 380) : (SCREEN_W - 200);
+        font_draw_centered(FONT_SANS_REG, 24, 190, pg_right, 1406, COL_GRAY, pg);
         draw_button(24, 1364, 155, 64, "‹ Prev", 0, ACT_PAGE_PREV, 0, 0);
         if (app->read_progress_key[0]) {
             int done = db_is_done(app->read_progress_key);
@@ -1204,11 +1325,15 @@ static void show_sync_progress(const char *msg) {
     fb_flush_region(80, 660, SCREEN_W - 160, 110, REFRESH_FAST);
 }
 
-static void do_sleep_cycle(AppState *app) {
+static void do_sleep_cycle(AppState *app, int app_initiated) {
     ScreenId prev = app->screen;
     app->screen = SCREEN_SLEEP;
     ui_render(app, REFRESH_FULL);
-    kindle_enter_sleep(app->settings.frontlight);
+    fb_wait_complete();
+    if (kindle_enter_sleep(app->settings.frontlight, app_initiated) != 0) {
+        app->screen = prev;
+        return;
+    }
     /* Refresh date on wake in case it's a new morning! */
     int y, m, d;
     date_today(&y, &m, &d);
@@ -1223,7 +1348,7 @@ static void do_sleep_cycle(AppState *app) {
 
 void ui_handle_event(AppState *app, InputEvent ev) {
     if (ev.type == EV_POWER_BUTTON || ev.type == EV_IDLE_SLEEP) {
-        do_sleep_cycle(app);
+        do_sleep_cycle(app, ev.type == EV_IDLE_SLEEP ? 1 : 0);
         return;
     }
 
@@ -1514,6 +1639,31 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             }
             break;
 
+        case ACT_LECT_ALL_RESTART:
+            app->page_idx = 0;
+            update_reader_anchor(app);
+            ui_render(app, REFRESH_PARTIAL);
+            break;
+
+        case ACT_LECT_ALL_FINISH:
+            if (app->lect.count > 0) {
+                char key_bufs[MAX_LECT_READINGS][64];
+                const char *key_ptrs[MAX_LECT_READINGS];
+                int n = app->lect.count > MAX_LECT_READINGS ? MAX_LECT_READINGS : app->lect.count;
+                for (int i = 0; i < n; i++) {
+                    snprintf(key_bufs[i], sizeof(key_bufs[i]), "lect:%s:%d", app->lit.iso_date, i);
+                    key_ptrs[i] = key_bufs[i];
+                }
+                if (db_set_done_many(key_ptrs, n, 1) == 0) {
+                    snprintf(app->toast, sizeof(app->toast), "All lectionary readings marked as read");
+                } else {
+                    snprintf(app->toast, sizeof(app->toast), "Could not save reading progress");
+                }
+            }
+            app->screen = SCREEN_HOME;
+            ui_render(app, REFRESH_FULL);
+            break;
+
         case ACT_OPEN_NOTES: {
             int b = app->anchor_book > 0 ? app->anchor_book : app->read_book_id;
             int c = app->anchor_ch > 0 ? app->anchor_ch : app->read_chapter;
@@ -1622,7 +1772,7 @@ void ui_handle_event(AppState *app, InputEvent ev) {
             break;
 
         case ACT_SLEEP_NOW:
-            do_sleep_cycle(app);
+            do_sleep_cycle(app, 1);
             break;
 
         case ACT_EXIT_APP:

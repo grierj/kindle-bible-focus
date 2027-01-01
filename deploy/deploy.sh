@@ -16,10 +16,20 @@ scp -O -P "$KINDLE_PORT" "$ROOT/bible-focus-arm" "root@$KINDLE_HOST:/mnt/us/bibl
 scp -O -P "$KINDLE_PORT" "$ROOT/deploy/BibleFocus.sh" "root@$KINDLE_HOST:/mnt/us/documents/BibleFocus.sh"
 scp -O -P "$KINDLE_PORT" "$ROOT/deploy/BibleFocus.sh" "root@$KINDLE_HOST:/mnt/us/bible-focus/launch.sh"
 
-# Copy broadsheet.db only if missing or size differs
+# Copy broadsheet.db if missing, size differs, or checksum differs
 LOCAL_SZ=$(stat -c%s "$ROOT/data/broadsheet.db")
 REMOTE_SZ=$(ssh -o BatchMode=yes -p "$KINDLE_PORT" "root@$KINDLE_HOST" "stat -c%s /mnt/us/bible-focus/broadsheet.db 2>/dev/null || echo 0")
+NEED_DB_COPY=0
 if [ "$LOCAL_SZ" != "$REMOTE_SZ" ]; then
+    NEED_DB_COPY=1
+else
+    LOCAL_MD5=$(md5sum "$ROOT/data/broadsheet.db" | awk '{print $1}')
+    REMOTE_MD5=$(ssh -o BatchMode=yes -p "$KINDLE_PORT" "root@$KINDLE_HOST" "md5sum /mnt/us/bible-focus/broadsheet.db 2>/dev/null | awk '{print \$1}'")
+    if [ "$LOCAL_MD5" != "$REMOTE_MD5" ]; then
+        NEED_DB_COPY=1
+    fi
+fi
+if [ "$NEED_DB_COPY" -eq 1 ]; then
     echo "==> Transferring broadsheet.db ($(numfmt --to=iec "$LOCAL_SZ"))..."
     scp -O -P "$KINDLE_PORT" "$ROOT/data/broadsheet.db" "root@$KINDLE_HOST:/mnt/us/bible-focus/broadsheet.db"
 else

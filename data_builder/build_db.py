@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bible_books import BOOKS, BOOK_BY_CODE, resolve_book, parse_reference
+from bible_books import BOOKS, BOOK_BY_CODE, resolve_book, parse_reference, parse_reference_alts
 from sword_reader import read_sword_zip
 from reading_plans import build_plans, format_chapter_list
 from lectionary import load_sunday_xml, parse_vanderbilt_daily
@@ -69,7 +69,8 @@ CREATE TABLE lectionary_readings (
     ch_start INTEGER NOT NULL,
     v_start INTEGER NOT NULL,
     ch_end INTEGER NOT NULL,
-    v_end INTEGER NOT NULL
+    v_end INTEGER NOT NULL,
+    alt_idx INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_lect_slot ON lectionary_readings(lit_year, slot_key, seq);
 
@@ -280,14 +281,14 @@ def load_lectionary(conn, rcl_dir):
         )
         seq = 0
         for cit in e["readings"]:
-            segs = parse_reference(cit)
-            for bid, c1, v1, c2, v2 in segs:
-                reading_rows.append((lit_yr, slot_key, seq, cit, bid, c1, v1, c2, v2))
+            segs = parse_reference_alts(cit)
+            for alt_idx, bid, c1, v1, c2, v2 in segs:
+                reading_rows.append((lit_yr, slot_key, seq, cit, bid, c1, v1, c2, v2, alt_idx))
                 seq += 1
 
     conn.executemany(
-        "INSERT INTO lectionary_readings (lit_year, slot_key, seq, citation, book_id, ch_start, v_start, ch_end, v_end) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO lectionary_readings (lit_year, slot_key, seq, citation, book_id, ch_start, v_start, ch_end, v_end, alt_idx) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         reading_rows,
     )
     print(f"  [Lectionary] {len(slot_seen):,} liturgical slots and {len(reading_rows):,} parsed passage ranges loaded")

@@ -387,8 +387,8 @@ SyncResult sync_enduring_word_chapter(int book_id, int chapter, char *status_msg
     }
 }
 
-static void add_pair_unique(int *books, int *chs, int *n, int b, int c) {
-    if (b < 1 || b > 66 || c < 1 || *n >= 32) return;
+static void add_pair_unique(int *books, int *chs, int *n, int max_n, int b, int c) {
+    if (b < 1 || b > 66 || c < 1 || *n >= max_n) return;
     for (int i = 0; i < *n; i++) {
         if (books[i] == b && chs[i] == c) return;
     }
@@ -400,22 +400,31 @@ static void add_pair_unique(int *books, int *chs, int *n, int b, int c) {
 int sync_today_enduring_word(const LectionaryDay *lect, const PlanDay *plan, int psalm_day,
                              int show_psalm, void (*on_progress)(const char *msg)) {
     /* Collect unique (book_id, chapter) pairs for today */
-    int books[32], chs[32], n = 0;
+    int books[64], chs[64], n = 0;
 
     if (lect) {
         for (int i = 0; i < lect->count; i++) {
-            add_pair_unique(books, chs, &n, lect->readings[i].book_id, lect->readings[i].ch_start);
-            if (lect->readings[i].ch_end != lect->readings[i].ch_start)
-                add_pair_unique(books, chs, &n, lect->readings[i].book_id, lect->readings[i].ch_end);
+            const PassageRef *r = &lect->readings[i];
+            if (r->seg_count > 0) {
+                for (int s = 0; s < r->seg_count; s++) {
+                    add_pair_unique(books, chs, &n, 64, r->segs[s].book_id, r->segs[s].ch_start);
+                    if (r->segs[s].ch_end != r->segs[s].ch_start)
+                        add_pair_unique(books, chs, &n, 64, r->segs[s].book_id, r->segs[s].ch_end);
+                }
+            } else {
+                add_pair_unique(books, chs, &n, 64, r->book_id, r->ch_start);
+                if (r->ch_end != r->ch_start)
+                    add_pair_unique(books, chs, &n, 64, r->book_id, r->ch_end);
+            }
         }
     }
     if (plan) {
         for (int i = 0; i < plan->count; i++) {
-            add_pair_unique(books, chs, &n, plan->book_ids[i], plan->chapters[i]);
+            add_pair_unique(books, chs, &n, 64, plan->book_ids[i], plan->chapters[i]);
         }
     }
     if (show_psalm && psalm_day >= 1 && psalm_day <= 150) {
-        add_pair_unique(books, chs, &n, 19, psalm_day);
+        add_pair_unique(books, chs, &n, 64, 19, psalm_day);
     }
 
     int updated = 0, offline_streak = 0;

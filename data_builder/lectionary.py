@@ -282,10 +282,15 @@ def parse_vanderbilt_daily(html_path: str, expected_year: str, sunday_map: dict)
             m = re.search(r"search=([^&]+)", chosen_href)
             if m:
                 raw_q = m.group(1).strip()
-                # Split by semicolons into individual passages
+                # Split by semicolons into individual passages, keeping chapter-only
+                # continuations (e.g. "Exodus 14:10-31; 15:20-21") attached to their book.
                 for part in raw_q.split(";"):
                     part = part.strip()
-                    if part:
+                    if not part:
+                        continue
+                    if refs and re.match(r"^\d+\s*:\s*\d+", part):
+                        refs[-1] = f"{refs[-1]}; {part}"
+                    else:
                         refs.append(part)
         else:
             # Sunday or Feast Day linking to Vanderbilt texts/

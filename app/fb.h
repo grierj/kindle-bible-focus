@@ -37,6 +37,8 @@ void fb_draw_checkbox(int x, int y, int size, int checked);
 /* Flush canvas to display (or dump PNG on desktop). */
 void fb_flush(RefreshMode mode);
 void fb_flush_region(int x, int y, int w, int h, RefreshMode mode);
+/* Wait for last submitted e-ink waveform update to finish (no-op on desktop). */
+void fb_wait_complete(void);
 
 /* Desktop-only: save current canvas to PNG file. */
 int fb_save_png(const char *path);
